@@ -3,6 +3,8 @@ import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 # ==============================================================================
 # 1. MAPEO DE REFERENCIA SECTORIAL Y DE INDUSTRIA A ETFS BENCHMARK
@@ -646,7 +648,11 @@ def scan_market():
         df_out = df_out.sort_values(by="Score Total", ascending=False)
 
         # Exportación del CSV filtrado y puntuado
+        fecha_extraccion = datetime.now(ZoneInfo("America/New_York")).strftime("%d-%m-%y")
+        df_out["Fecha Extraccion"] = fecha_extraccion
         df_out.to_csv(output_file, index=False, encoding="utf-8-sig")
+        
+    
         print(
             f"✅ Guardadas {len(df_out)} candidatas en {output_file} ({time.time() - t0:.1f}s)"
         )
