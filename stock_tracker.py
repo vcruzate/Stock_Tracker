@@ -648,7 +648,7 @@ def scan_market():
         df_out = df_out.sort_values(by="Score Total", ascending=False)
 
         # Exportación del CSV filtrado y puntuado
-        fecha_extraccion = datetime.now(ZoneInfo("America/New_York")).strftime("%d-%m-%y")
+        fecha_extraccion = datetime.now(ZoneInfo("America/New_York")).strftime("%d-%m-%y %H:%M")
         df_out["Fecha Extraccion"] = fecha_extraccion
         df_out.to_csv(output_file, index=False, encoding="utf-8-sig")
         
