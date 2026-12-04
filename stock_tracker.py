@@ -20,7 +20,7 @@ logging.basicConfig(
 logger = logging.getLogger("stock_tracker")
 
 # --- PRE-FILTRO DE PRUEBA (Cambiar a False para universo completo) ---
-USE_TEST_UNIVERSE = True
+USE_TEST_UNIVERSE = False
 TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
 
 TOP_EARNINGS_COUNT = 30
