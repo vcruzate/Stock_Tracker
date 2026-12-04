@@ -23,7 +23,7 @@ logger = logging.getLogger("stock_tracker")
 USE_TEST_UNIVERSE = False
 TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
 
-TOP_EARNINGS_COUNT = 30
+TOP_EARNINGS_COUNT = 70
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 FINNHUB_PAUSE_SEC = 1.1  # ~54 req/min para respetar límite gratuito de 60/min
 
