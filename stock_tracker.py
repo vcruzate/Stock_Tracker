@@ -1,16 +1,35 @@
+import logging
+import os
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
-from datetime import datetime
-from zoneinfo import ZoneInfo
+
+# ==============================================================================
+# CONFIGURACIÓN DE LOGGING, PRUEBA Y PARÁMETROS DE EARNINGS (Q0)
+# ==============================================================================
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("stock_tracker")
+
+# --- PRE-FILTRO DE PRUEBA (Cambiar a False para universo completo) ---
+USE_TEST_UNIVERSE = True
+TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
+
+TOP_EARNINGS_COUNT = 30
+FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
+FINNHUB_PAUSE_SEC = 1.1  # ~54 req/min para respetar límite gratuito de 60/min
 
 # ==============================================================================
 # 1. MAPEO DE REFERENCIA SECTORIAL Y DE INDUSTRIA A ETFS BENCHMARK
 # ==============================================================================
-# Asigna cada subgrupo industrial o sector a su ETF de referencia correspondiente.
-# Si la industria no se encuentra en la lista, el script utilizará SPY como respaldo.
 INDUSTRY_OR_SECTOR_ETF_MAP = {
     "Semiconductors": "SMH",
     "Semiconductor Equipment & Materials": "SMH",
@@ -39,9 +58,20 @@ INDUSTRY_OR_SECTOR_ETF_MAP = {
 # ==============================================================================
 def get_tickers():
     """
-    Descarga la lista actualizada de tickers de acciones de EE. UU. desde GitHub 
-    y limpia los símbolos no estándar (warrants, acciones preferentes, etc.).
+    Si USE_TEST_UNIVERSE es True, retorna únicamente TEST_TICKERS para pruebas rápidas.
+    Si es False, descarga la lista actualizada de tickers de EE. UU. desde GitHub.
     """
+    if USE_TEST_UNIVERSE:
+        clean_test = sorted(
+            {
+                t.strip().upper().replace(".", "-")
+                for t in TEST_TICKERS
+                if t and t.strip()
+            }
+        )
+        logger.info("Modo PRUEBA activo: usando %d tickers (%s)", len(clean_test), clean_test)
+        return clean_test
+
     try:
         url = "https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/all/all_tickers.txt"
         headers = {"User-Agent": "Mozilla/5.0"}
@@ -58,33 +88,40 @@ def get_tickers():
                 if t and t.replace("-", "").isalpha() and len(t) <= 6
             }
         )
-        print(f"📋 Tickers cargados: {len(clean_tickers)}")
+        logger.info("Tickers cargados: %d", len(clean_tickers))
         return clean_tickers
     except Exception as e:
-        print(f"❌ Error descargando lista de tickers: {e}")
+        logger.error("Error descargando lista de tickers: %s", e)
         return []
 
 
 def download_single_batch(batch, retries=2, retry_wait=12):
-    """
-    Descarga un conjunto o lote de símbolos mediante yfinance utilizando un período
-    de 2 años para contar con un colchón suficiente de días bursátiles (>= 252 ruedas).
-    Incluye un mecanismo de reintentos ante fallos temporales o límites de cuota (Rate Limit).
-    """
+    """Descarga un lote de símbolos mediante yfinance con ventana de 2 años."""
     for attempt in range(retries + 1):
         try:
             df = yf.download(
                 batch,
-                period="2y",  # Período extendido a 2 años para asegurar la ventana de 52 semanas
+                period="2y",
                 group_by="ticker",
                 threads=False,
                 progress=False,
             )
             if df is not None and not df.empty:
                 return df
+            else:
+                logger.warning(
+                    "Lote vacío en intento %d/%d (%d símbolos).",
+                    attempt + 1,
+                    retries + 1,
+                    len(batch),
+                )
         except Exception as e:
             if attempt == retries:
-                print(f"⚠️ Error definitivo en lote ({len(batch)} símbolos): {e}")
+                logger.error("Error definitivo en lote (%d símbolos): %s", len(batch), e)
+            else:
+                logger.warning(
+                    "Error en lote intento %d/%d: %s", attempt + 1, retries + 1, e
+                )
 
         if attempt < retries:
             time.sleep(retry_wait * (attempt + 1))
@@ -93,17 +130,14 @@ def download_single_batch(batch, retries=2, retry_wait=12):
 
 
 def download_priority_benchmarks():
-    """
-    Descarga de forma prioritaria y aislada el índice SPY y los ETFs de referencia.
-    Garantiza que las métricas de Fuerza Relativa tengan benchmarks válidos desde el inicio.
-    """
+    """Descarga de forma prioritaria y aislada SPY y los ETFs de referencia."""
     ref_etfs = sorted(set(INDUSTRY_OR_SECTOR_ETF_MAP.values()))
     benchmarks = sorted(set(["SPY"] + ref_etfs))
-    print(f"📌 Descargando benchmarks prioritarios ({len(benchmarks)} símbolos: SPY + ETFs)...")
+    logger.info("Descargando benchmarks prioritarios (%d símbolos: SPY + ETFs)...", len(benchmarks))
 
     df_bench = download_single_batch(benchmarks, retries=3, retry_wait=10)
     if df_bench.empty or not isinstance(df_bench.columns, pd.MultiIndex):
-        print("🔄 Reintentando descarga individual de SPY...")
+        logger.info("Reintentando descarga individual de SPY...")
         df_spy = download_single_batch(["SPY"], retries=3, retry_wait=12)
         if not df_spy.empty:
             return df_spy
@@ -111,7 +145,7 @@ def download_priority_benchmarks():
 
     available = set(df_bench.columns.get_level_values(0).unique())
     if "SPY" not in available:
-        print("🔄 SPY no vino en el lote de benchmarks; reintentando solo SPY...")
+        logger.info("SPY no vino en el lote de benchmarks; reintentando solo SPY...")
         df_spy = download_single_batch(["SPY"], retries=3, retry_wait=12)
         if not df_spy.empty:
             combined = pd.concat([df_bench, df_spy], axis=1)
@@ -121,10 +155,7 @@ def download_priority_benchmarks():
 
 
 def download_in_batches(tickers, batch_size=200, pause_sec=4):
-    """
-    Divide y procesa la descarga del mercado general en lotes moderados para evitar 
-    bloqueos por peticiones masivas, concatenando los datos descargados con los benchmarks.
-    """
+    """Descarga el mercado (o universo de prueba) en lotes y concatena benchmarks."""
     df_bench = download_priority_benchmarks()
     if df_bench.empty:
         return pd.DataFrame()
@@ -139,7 +170,7 @@ def download_in_batches(tickers, batch_size=200, pause_sec=4):
     for idx in range(0, len(remaining_tickers), batch_size):
         batch_num = idx // batch_size + 1
         batch = remaining_tickers[idx : idx + batch_size]
-        print(f"📥 Lote {batch_num}/{total_batches} ({len(batch)} símbolos)...")
+        logger.info("Lote %d/%d (%d símbolos)...", batch_num, total_batches, len(batch))
         df_batch = download_single_batch(batch, retries=2, retry_wait=12)
         if not df_batch.empty:
             frames.append(df_batch)
@@ -156,10 +187,6 @@ def download_in_batches(tickers, batch_size=200, pause_sec=4):
 # 3. FUNCIONES DE CÁLCULO ESTADÍSTICO Y MÉTRICAS TÉCNICAS
 # ==============================================================================
 def calc_period_return(close_series, lookback=252):
-    """
-    Calcula el rendimiento porcentual de una serie de cierres en la ventana especificada.
-    Por defecto utiliza 252 ruedas de negociación (1 año bursátil / 52 semanas).
-    """
     s = close_series.dropna()
     if len(s) <= lookback:
         return None
@@ -171,10 +198,6 @@ def calc_period_return(close_series, lookback=252):
 
 
 def ols_slope_normalized(close_series, n_bars):
-    """
-    Calcula la pendiente de regresión lineal (OLS) normalizada sobre los últimos n_bars cierres.
-    Divide la pendiente obtenida entre el primer precio del rango para obtener una tasa de cambio comparable.
-    """
     s = close_series.dropna().tail(n_bars)
     if len(s) < max(5, n_bars // 2):
         return np.nan
@@ -186,10 +209,6 @@ def ols_slope_normalized(close_series, n_bars):
 
 
 def up_down_volume_ratio(df_ohlcv, n_bars=25):
-    """
-    Calcula el ratio entre el volumen transado en días al alza vs. el volumen transado en días a la baja 
-    en un horizonte de n_bars ruedas (~5 semanas).
-    """
     sub = df_ohlcv[["Close", "Volume"]].dropna().tail(n_bars + 1)
     if len(sub) < 2:
         return np.nan
@@ -203,10 +222,6 @@ def up_down_volume_ratio(df_ohlcv, n_bars=25):
 
 
 def get_asset_meta(ticker):
-    """
-    Consulta la información fundamental de la empresa (Yahoo Finance info) únicamente
-    para los activos pre-filtrados para extraer Nombre, Sector, Industria y Capitalización Bursátil.
-    """
     try:
         info = yf.Ticker(ticker).info
         name = info.get("shortName") or info.get("longName") or ticker
@@ -215,39 +230,29 @@ def get_asset_meta(ticker):
         market_cap = info.get("marketCap")
         market_cap = float(market_cap) if market_cap is not None else np.nan
         return name, sector, industry, market_cap
-    except Exception:
+    except Exception as e:
+        logger.debug("Fallback metadata para %s: %s", ticker, e)
         return ticker, "Unknown", "Unknown", np.nan
 
 
 # ==============================================================================
-# 4. MODELO DE SCORING Y EVALUACIÓN DE NOTAS (MÁXIMO 75 PUNTOS TÓTAL)
+# 4. MODELO DE SCORING TÉCNICO BASE (MÁXIMO 75 PUNTOS)
 # ==============================================================================
 def calc_score_aceleracion(ar):
-    """
-    Sub-bloque A: Aceleración OLS de la SMA 200 (AR = Beta 5w / Beta 30w) (Máximo 20 Puntos).
-    Puntúa el comportamiento de la aceleración según el tramo del indicador AR.
-    """
     if pd.isna(ar):
         return 0.0
     if 1.00 <= ar <= 1.30:
-        return 20.0  # Zona dulce / Aceleración fresca
+        return 20.0
     if 1.30 < ar <= 2.00:
-        return 14.0  # Aceleración sólida y consolidada
+        return 14.0
     if ar > 2.00:
-        return 8.0   # Movimiento sobreextendido / muy acelerado
+        return 8.0
     if 0.00 < ar < 1.00:
-        return 8.0   # Aceleración lenta o incipiente
-    return 0.0       # AR <= 0: Sin aceleración o retroceso
+        return 8.0
+    return 0.0
 
 
 def calc_score_timing(ud_ratio, rvol_3d_20d, dist_sma50):
-    """
-    Sub-bloque B: Timing & Volumen (Máximo 25 Puntos Totales).
-    - Up/Down Volume Ratio (Máx. 11 pts)
-    - Aceleración Corta de Volumen RVOL 3d/20d (Máx. 4 pts)
-    - Proximidad/Distancia a la SMA 50 (Máx. 10 pts)
-    """
-    # 1. Up/Down Volume Ratio (Máx 11 Puntos)
     if pd.isna(ud_ratio) or ud_ratio <= 1.00:
         score_ud = 0.0
     elif ud_ratio >= 2.00:
@@ -256,40 +261,32 @@ def calc_score_timing(ud_ratio, rvol_3d_20d, dist_sma50):
         score_ud = 8.0
     elif 1.20 <= ud_ratio < 1.50:
         score_ud = 5.0
-    else:  # 1.00 < ud_ratio < 1.20
+    else:
         score_ud = 2.0
 
-    # 2. RVOL 3d/20d (Máx 4 Puntos)
     if pd.isna(rvol_3d_20d) or rvol_3d_20d < 0.80:
         score_rvol = 0.0
     elif 1.10 <= rvol_3d_20d <= 1.80:
         score_rvol = 4.0
     elif 0.80 <= rvol_3d_20d < 1.10:
         score_rvol = 2.0
-    else:  # RVOL > 1.80
+    else:
         score_rvol = 2.0 if (pd.notna(ud_ratio) and ud_ratio > 1.20) else 1.0
 
-    # 3. Distancia a la SMA 50 (%) (Máx 10 Puntos)
     dist_pct = dist_sma50 * 100.0 if pd.notna(dist_sma50) else -999.0
     if 0.1 <= dist_pct <= 3.0:
-        score_dist = 10.0  # Entrada de muy bajo riesgo (Low Risk Entry)
+        score_dist = 10.0
     elif 3.0 < dist_pct <= 6.0:
-        score_dist = 7.0   # Buen timing de entrada
+        score_dist = 7.0
     elif 6.0 < dist_pct <= 10.0:
-        score_dist = 3.0   # Extendido
+        score_dist = 3.0
     else:
-        score_dist = 0.0   # Fuera de rango (debajo de la SMA50 o >10%)
+        score_dist = 0.0
 
     return round(score_ud + score_rvol + score_dist, 1)
 
 
 def calc_score_rs(rs_vs_spy, rs_ind_val, rank_ind):
-    """
-    Sub-bloque C: Fuerza Relativa (Máximo 30 Puntos Totales).
-    - Fuerza Relativa vs SPY (52 semanas) (Máx. 20 pts)
-    - Ranking de Industria por Capitalización Bursátil (Máx. 10 pts)
-    """
-    # 1. RS vs SPY (52 semanas)
     if pd.isna(rs_vs_spy) or rs_vs_spy <= 0.00:
         score_spy = 0.0
     elif rs_vs_spy >= 0.75:
@@ -298,18 +295,17 @@ def calc_score_rs(rs_vs_spy, rs_ind_val, rank_ind):
         score_spy = 15.0
     elif 0.25 <= rs_vs_spy < 0.50:
         score_spy = 10.0
-    else:  # 0.00 < RS_vs_SPY < 0.25
+    else:
         score_spy = 5.0
 
-    # 2. Ranking de Industria por MktCap
     score_ind = 0.0
     if pd.notna(rank_ind) and rank_ind != "":
         try:
             r = int(rank_ind)
             if 1 <= r <= 3:
-                score_ind = 10.0  # Liderazgo de industria (Top 1-3)
+                score_ind = 10.0
             elif 4 <= r <= 5:
-                score_ind = 5.0   # Top 4-5
+                score_ind = 5.0
             else:
                 score_ind = 0.0
         except ValueError:
@@ -327,34 +323,271 @@ def calc_score_rs(rs_vs_spy, rs_ind_val, rank_ind):
 
 
 # ==============================================================================
-# 5. MOTOR PRINCIPAL DEL ESCÁNER Y PROCESAMIENTO DEL CSV
+# 5. EXTRACCIÓN Y CÁLCULO DE EARNINGS (Q0) SIN ARRASTRE DE VALORES
+# ==============================================================================
+def _empty_earnings_result(reason):
+    """Devuelve diccionario con N/D y 0 pts sin reutilizar valores anteriores."""
+    logger.warning("Earnings Q0 no disponible (%s) -> asignando N/D y 0 pts.", reason)
+    return {
+        "EPS YoY Q0 (%)": "N/D",
+        "Score Earnings Acel": 0.0,
+        "Est. EPS Q0": "N/D",
+        "EPS Real Q0": "N/D",
+        "Sorpresa Q0 (%)": "N/D",
+        "Score Earnings Exp": 0.0,
+    }
+
+
+def _fetch_finnhub_earnings(ticker, api_key, retries=2):
+    """Consulta Finnhub /stock/earnings ordenado del trimestre más reciente hacia atrás."""
+    symbol_fh = ticker.replace("-", ".")
+    url = "https://finnhub.io/api/v1/stock/earnings"
+    params = {"symbol": symbol_fh, "token": api_key}
+
+    for attempt in range(retries + 1):
+        try:
+            resp = requests.get(url, params=params, timeout=15)
+            if resp.status_code == 429:
+                wait_s = 3 * (attempt + 1)
+                logger.warning("Finnhub rate limit (429) en %s; esperando %ds...", ticker, wait_s)
+                time.sleep(wait_s)
+                continue
+            resp.raise_for_status()
+            payload = resp.json()
+            if isinstance(payload, list) and len(payload) > 0:
+                sorted_items = sorted(
+                    payload,
+                    key=lambda x: str(x.get("period") or x.get("date") or ""),
+                    reverse=True,
+                )
+                normalized = []
+                for item in sorted_items:
+                    actual = item.get("actual")
+                    estimate = item.get("estimate")
+                    normalized.append(
+                        {
+                            "actual": float(actual) if actual is not None else np.nan,
+                            "estimate": float(estimate) if estimate is not None else np.nan,
+                        }
+                    )
+                return normalized
+            else:
+                return None
+        except Exception as e:
+            if attempt == retries:
+                logger.warning("Fallo definitivo Finnhub para %s: %s", ticker, e)
+            else:
+                time.sleep(1.5 * (attempt + 1))
+
+    return None
+
+
+def _fetch_yfinance_earnings_fallback(ticker):
+    """Respaldo en yfinance para obtener historial trimestral reportado y estimaciones."""
+    try:
+        tk = yf.Ticker(ticker)
+        ed = tk.earnings_dates
+        if ed is None or ed.empty:
+            return None
+
+        if "Reported EPS" not in ed.columns:
+            return None
+        df_rep = ed[ed["Reported EPS"].notna()].copy()
+        if df_rep.empty:
+            return None
+
+        df_rep = df_rep.sort_index(ascending=False)
+        est_col = "EPS Estimate" if "EPS Estimate" in df_rep.columns else None
+
+        records = []
+        for _, row in df_rep.iterrows():
+            actual_val = row["Reported EPS"]
+            est_val = row[est_col] if est_col else np.nan
+            records.append(
+                {
+                    "actual": float(actual_val) if pd.notna(actual_val) else np.nan,
+                    "estimate": float(est_val) if pd.notna(est_val) else np.nan,
+                }
+            )
+        return records if records else None
+    except Exception as e:
+        logger.warning("Fallback yfinance earnings falló para %s: %s", ticker, e)
+        return None
+
+
+def score_acceleration_q0(quarters):
+    """Calcula g_Q0 (YoY) y Score Earnings Acel (0-15 pts) sin solapamientos."""
+    needed = 7
+    if not quarters or len(quarters) < needed:
+        return (
+            None,
+            0.0,
+            f"historial insuficiente para g_Q0/g_Q-1/g_Q-2 (posee {len(quarters) if quarters else 0}, requiere {needed})",
+        )
+
+    eps = [q["actual"] for q in quarters[:needed]]
+    if any(pd.isna(v) for v in eps):
+        return None, 0.0, "EPS real faltante en trimestres requeridos para YoY"
+
+    def calc_g(idx_curr, idx_prev4):
+        denom = abs(eps[idx_prev4])
+        if denom == 0 or np.isclose(denom, 0.0):
+            return None
+        return (eps[idx_curr] - eps[idx_prev4]) / denom
+
+    g_q0 = calc_g(0, 4)
+    g_q1 = calc_g(1, 5)
+    g_q2 = calc_g(2, 6)
+
+    if g_q0 is None or g_q1 is None or g_q2 is None:
+        return None, 0.0, "denominador |EPS_{t-4}| igual a 0 en cálculo YoY"
+
+    delta_g_q0 = g_q0 - g_q1
+
+    if (g_q0 >= 0.25) and (delta_g_q0 > 0.10) and (g_q1 > g_q2):
+        score_acel = 15.0
+    elif (g_q0 >= 0.20) and (delta_g_q0 > 0.0):
+        score_acel = 11.0
+    elif (g_q0 >= 0.20) and (-0.05 <= delta_g_q0 <= 0.0):
+        score_acel = 7.0
+    elif (g_q0 > 0.0) and (delta_g_q0 > 0.0) and (g_q0 < 0.20):
+        score_acel = 4.0
+    else:
+        score_acel = 0.0
+
+    return g_q0, score_acel, None
+
+
+def score_expectations_q0(quarters):
+    """
+    Calcula Est. EPS Q0, EPS Real Q0, Sorpresa Q0 y Score Earnings Exp (0-15 pts).
+    B_4Q se calcula adaptativamente sobre los trimestres disponibles con estimación válida.
+    """
+    if not quarters or len(quarters) < 1:
+        return None, None, None, 0.0, "sin datos del último Q0"
+
+    q0_actual = quarters[0]["actual"]
+    q0_est = quarters[0]["estimate"]
+
+    if pd.isna(q0_actual) or pd.isna(q0_est):
+        return (
+            None if pd.isna(q0_est) else q0_est,
+            None if pd.isna(q0_actual) else q0_actual,
+            None,
+            0.0,
+            "falta EPS Real Q0 o Est. EPS Q0",
+        )
+
+    denom_q0 = abs(q0_est)
+    if denom_q0 == 0 or np.isclose(denom_q0, 0.0):
+        return q0_est, q0_actual, None, 0.0, "Est. EPS Q0 es 0 (sorpresa indefinida)"
+
+    s_q0 = (q0_actual - q0_est) / denom_q0
+
+    weights = [2.0, 1.0, 1.0, 1.0]
+    weighted_beats = 0.0
+    total_weight_possible = 0.0
+    valid_quarters_count = 0
+
+    max_eval = min(4, len(quarters))
+    for idx in range(max_eval):
+        act_k = quarters[idx]["actual"]
+        est_k = quarters[idx]["estimate"]
+        if pd.notna(act_k) and pd.notna(est_k) and abs(est_k) > 0:
+            w = weights[idx]
+            total_weight_possible += w
+            valid_quarters_count += 1
+            s_k = (act_k - est_k) / abs(est_k)
+            if s_k > 0:
+                weighted_beats += w
+
+    b_4q = (weighted_beats / total_weight_possible) if total_weight_possible > 0 else 0.0
+
+    if (s_q0 >= 0.08) and (b_4q >= 0.60):
+        score_exp = 15.0
+    elif (s_q0 >= 0.03) and (b_4q >= 0.40):
+        score_exp = 11.0
+    elif (0.0 < s_q0 < 0.03) or ((s_q0 >= 0.03) and (b_4q < 0.40)):
+        score_exp = 6.0
+    elif (-0.02 <= s_q0 <= 0.0):
+        score_exp = 2.0
+    else:
+        score_exp = 0.0
+
+    reason = None
+    if valid_quarters_count < 4:
+        reason = f"B_4Q evaluado con {valid_quarters_count}/4 trimestres disponibles (B_4Q = {b_4q:.2f})"
+
+    return q0_est, q0_actual, s_q0, score_exp, reason
+
+
+def evaluate_ticker_earnings_q0(ticker):
+    """Obtiene datos trimestrales de Earnings y calcula métricas y scores de Q0."""
+    quarters = None
+    source_used = None
+
+    if FINNHUB_API_KEY:
+        quarters = _fetch_finnhub_earnings(ticker, FINNHUB_API_KEY)
+        if quarters:
+            source_used = "Finnhub"
+        else:
+            logger.info("Sin datos en Finnhub para %s; probando fallback yfinance...", ticker)
+        time.sleep(FINNHUB_PAUSE_SEC)
+    else:
+        logger.debug("FINNHUB_API_KEY no configurada; usando yfinance para %s.", ticker)
+
+    if not quarters:
+        quarters = _fetch_yfinance_earnings_fallback(ticker)
+        if quarters:
+            source_used = "yfinance"
+
+    if not quarters:
+        return _empty_earnings_result(f"sin respuesta de fuentes para {ticker}")
+
+    g_q0, score_acel, err_acel = score_acceleration_q0(quarters)
+    q0_est, q0_actual, s_q0, score_exp, info_exp = score_expectations_q0(quarters)
+
+    if err_acel:
+        logger.warning("[%s | %s] Aceleración Q0: %s -> Score Earnings Acel = 0", ticker, source_used, err_acel)
+    if info_exp:
+        logger.info("[%s | %s] Expectativas Q0: %s", ticker, source_used, info_exp)
+
+    return {
+        "EPS YoY Q0 (%)": round(g_q0 * 100.0, 2) if g_q0 is not None else "N/D",
+        "Est. EPS Q0": round(float(q0_est), 4) if q0_est is not None else "N/D",
+        "EPS Real Q0": round(float(q0_actual), 4) if q0_actual is not None else "N/D",
+        "Sorpresa Q0 (%)": round(s_q0 * 100.0, 2) if s_q0 is not None else "N/D",
+        "Score Earnings Exp": round(float(score_exp), 1),
+        "Score Earnings Acel": round(float(score_acel), 1),
+    }
+
+
+# ==============================================================================
+# 6. MOTOR PRINCIPAL DEL ESCÁNER Y EXPORTACIÓN DEL CSV
 # ==============================================================================
 def scan_market():
     t0 = time.time()
-    print("🚀 Iniciando escáner (Benchmarks prioritarios + Filtros cuantitativos)...")
+    logger.info("Iniciando escáner (Benchmarks prioritarios + Filtros cuantitativos)...")
     tickers = get_tickers()
     if not tickers:
         return
 
-    # Descarga por lotes del mercado completo
     data = download_in_batches(tickers, batch_size=200, pause_sec=4)
     if data.empty or not isinstance(data.columns, pd.MultiIndex):
-        print("❌ No se obtuvieron datos históricos válidos.")
+        logger.error("No se obtuvieron datos históricos válidos.")
         return
 
     available = set(data.columns.get_level_values(0).unique())
     if "SPY" not in available:
-        print("❌ Falta SPY en los datos descargados.")
+        logger.error("Falta SPY en los datos descargados.")
         return
 
-    # Retornos base de SPY a 52 semanas y a 80 ruedas
     spy_ret_52w = calc_period_return(data["SPY"]["Close"], lookback=252)
     spy_ret_80 = calc_period_return(data["SPY"]["Close"], lookback=80)
     if spy_ret_52w is None:
-        print("❌ Historial insuficiente de SPY.")
+        logger.error("Historial insuficiente de SPY.")
         return
 
-    # Retornos de referencia para los ETFs de sector/industria
     etf_ret_80 = {}
     for etf in set(INDUSTRY_OR_SECTOR_ETF_MAP.values()):
         if etf in available:
@@ -362,9 +595,6 @@ def scan_market():
 
     candidates_pre = []
 
-    # --------------------------------------------------------------------------
-    # PASO 5A: EVALUACIÓN DE FILTROS BASE Y FILTROS OBLIGATORIOS BINARIOS
-    # --------------------------------------------------------------------------
     for ticker in tickers:
         if (
             ticker == "SPY"
@@ -379,30 +609,36 @@ def scan_market():
             volume = df_s["Volume"]
 
             if len(close) < 200:
+                logger.info("[%s] Descartado: historial < 200 ruedas (%d)", ticker, len(close))
                 continue
 
             price = float(close.iloc[-1])
             avg_vol_20d = float(volume.tail(20).mean())
 
-            # Filtros iniciales de liquidez y precio
             if price < 10.0 or avg_vol_20d < 300_000:
+                logger.info(
+                    "[%s] Descartado: precio=%.2f (<10) o vol20d=%.0f (<300k)",
+                    ticker,
+                    price,
+                    avg_vol_20d,
+                )
                 continue
 
-            # FILTRO OBLIGATORIO 1: Fuerza Relativa Positiva (RS 52w vs SPY > 0)
             stock_ret_52w = calc_period_return(close, lookback=252)
             if stock_ret_52w is None:
+                logger.info("[%s] Descartado: retorno 52w no calculable", ticker)
                 continue
             rs_vs_spy_52w = ((1.0 + stock_ret_52w) / (1.0 + spy_ret_52w)) - 1.0
             if rs_vs_spy_52w <= 0.0:
+                logger.info("[%s] Descartado: RS vs SPY 52w <= 0 (%.4f)", ticker, rs_vs_spy_52w)
                 continue
 
-            # FILTRO OBLIGATORIO 2: Volumen Reciente Promedio (RVOL 3d/20d > 0.80)
             avg_vol_3d = float(volume.tail(3).mean())
             rvol_3d_20d = (avg_vol_3d / avg_vol_20d) if avg_vol_20d > 0 else 0.0
             if rvol_3d_20d <= 0.80:
+                logger.info("[%s] Descartado: RVOL 3d/20d <= 0.80 (%.2f)", ticker, rvol_3d_20d)
                 continue
 
-            # FILTRO OBLIGATORIO 3: Variable AR (Ratio Beta 5w / Beta 30w) > 0.0
             ols_5w = ols_slope_normalized(close, n_bars=25)
             ols_30w = ols_slope_normalized(close, n_bars=150)
             if pd.isna(ols_5w) or pd.isna(ols_30w) or ols_30w <= 0:
@@ -411,9 +647,9 @@ def scan_market():
                 ar_val = ols_5w / ols_30w
 
             if pd.isna(ar_val) or ar_val <= 0.0:
+                logger.info("[%s] Descartado: AR <= 0 o inválido (%s)", ticker, ar_val)
                 continue
 
-            # ESTRUCTURA TÉCNICA: Trend Template de Mark Minervini (Etapa 2)
             sma200 = float(close.rolling(200).mean().iloc[-1])
             sma150 = float(close.rolling(150).mean().iloc[-1])
             sma50 = float(close.rolling(50).mean().iloc[-1])
@@ -450,6 +686,16 @@ def scan_market():
             )
 
             if not cond_trend:
+                logger.info(
+                    "[%s] Descartado en Trend Template (vsLow52=%.2f, vsHigh52=%.2f, p>s50=%s, s50>s150=%s, s150>s200=%s, slope200=%s)",
+                    ticker,
+                    vs_low52,
+                    vs_high52,
+                    price > sma50,
+                    sma50 > sma150,
+                    sma150 > sma200,
+                    trend_sma200,
+                )
                 continue
 
             candidates_pre.append(
@@ -475,16 +721,12 @@ def scan_market():
                     ar_val,
                 )
             )
-        except Exception:
+        except Exception as e:
+            logger.warning("Error evaluando %s: %s", ticker, e)
             continue
 
-    print(
-        f"🎯 Candidatas tras filtros rápidos: {len(candidates_pre)} (consultando .info solo para ellas)"
-    )
+    logger.info("Candidatas tras filtros rápidos: %d", len(candidates_pre))
 
-    # --------------------------------------------------------------------------
-    # PASO 5B: EXTRACCIÓN DE METADATOS Y ENSAMBLADO DE VARIABLES
-    # --------------------------------------------------------------------------
     rows = []
     for item in candidates_pre:
         (
@@ -524,7 +766,6 @@ def scan_market():
 
             stock_ret_80 = calc_period_return(close, lookback=80)
 
-            # Obtención de metadatos del activo (Yahoo Finance .info)
             name, sector, industry, market_cap = get_asset_meta(ticker)
             ref_etf = INDUSTRY_OR_SECTOR_ETF_MAP.get(
                 industry, INDUSTRY_OR_SECTOR_ETF_MAP.get(sector, "SPY")
@@ -539,7 +780,6 @@ def scan_market():
             up_down_5w = up_down_volume_ratio(df_s, n_bars=25)
             prox_sma50 = round((price - sma50) / sma50, 4) if sma50 > 0 else np.nan
 
-            # Estructura del diccionario respetando exactamente las posiciones de las columnas
             rows.append(
                 {
                     "Ticker": ticker,
@@ -549,7 +789,7 @@ def scan_market():
                     "ETF Referencia": ref_etf,
                     "Precio Actual": round(price, 2),
                     "Vol Promedio 20d": int(round(avg_vol_20d)),
-                    "RVOL (3d/20d)": round(rvol_3d_20d, 2),  # Variable reemplazada manteniendo su lugar ordinal
+                    "RVOL (3d/20d)": round(rvol_3d_20d, 2),
                     "Dry-Up (5d/50d)": round(dry_up_5d_vs_50d, 2)
                     if pd.notna(dry_up_5d_vs_50d)
                     else "",
@@ -566,7 +806,7 @@ def scan_market():
                     "Vs High 52": round(vs_high52, 4),
                     "RS vs SPY": round(rs_vs_spy_52w, 4),
                     "RS vs Sector": round(rs_vs_sector, 4),
-                    "Rank MktCap Industria": "",  # Se calculará tras el groupby por Industria
+                    "Rank MktCap Industria": "",
                     "OLS Acel 5w": round(ols_5w, 6) if pd.notna(ols_5w) else "",
                     "OLS Acel 30w": round(ols_30w, 6) if pd.notna(ols_30w) else "",
                     "Vol Prom 5d": int(round(avg_vol_5d)),
@@ -575,8 +815,7 @@ def scan_market():
                     if pd.notna(up_down_5w)
                     else "",
                     "Prox SMA 50": prox_sma50 if pd.notna(prox_sma50) else "",
-                    "AR": round(ar_val, 4) if pd.notna(ar_val) else "",  # Nueva variable ubicada al final
-                    # Campos internos auxiliares para el cálculo de notas
+                    "AR": round(ar_val, 4) if pd.notna(ar_val) else "",
                     "_market_cap": market_cap,
                     "_ud_ratio": up_down_5w,
                     "_rvol_3d_20d": rvol_3d_20d,
@@ -585,17 +824,14 @@ def scan_market():
                     "_ar": ar_val,
                 }
             )
-        except Exception:
+        except Exception as e:
+            logger.warning("Error ensamblando fila para %s: %s", ticker, e)
             continue
 
     df_out = pd.DataFrame(rows)
     output_file = "oportunidades_minervini_filtradas.csv"
 
-    # --------------------------------------------------------------------------
-    # PASO 5C: CÁLCULO DE RANKING DE INDUSTRIA Y SCORES RE-CALIBRADOS
-    # --------------------------------------------------------------------------
     if not df_out.empty:
-        # Ranking de empresas por MarketCap agrupadas por Industria
         valid_mc = df_out["_market_cap"].notna() & (df_out["Industria"] != "Unknown")
         ranks = pd.Series(index=df_out.index, dtype="object")
         ranks.loc[valid_mc] = (
@@ -606,34 +842,66 @@ def scan_market():
         )
         df_out["Rank MktCap Industria"] = ranks.fillna("")
 
-        # Evaluación individual de las 3 sub-notas y el Score Total
+        q0_metric_cols = [
+            "EPS YoY Q0 (%)",
+            "Est. EPS Q0",
+            "EPS Real Q0",
+            "Sorpresa Q0 (%)",
+        ]
+        for col in q0_metric_cols:
+            df_out[col] = "N/D"
+
+        df_out["Score Earnings Exp"] = 0.0
+        df_out["Score Earnings Acel"] = 0.0
+
         scores_acel = []
         scores_timing = []
         scores_rs = []
-        scores_total = []
 
         for _, row in df_out.iterrows():
-            sc_acel = calc_score_aceleracion(row["_ar"])
-            sc_tim = calc_score_timing(
-                row["_ud_ratio"], row["_rvol_3d_20d"], row["_dist_sma50"]
+            scores_acel.append(calc_score_aceleracion(row["_ar"]))
+            scores_timing.append(
+                calc_score_timing(row["_ud_ratio"], row["_rvol_3d_20d"], row["_dist_sma50"])
             )
-            sc_rs = calc_score_rs(
-                row["_rs_vs_spy"], np.nan, row["Rank MktCap Industria"]
+            scores_rs.append(
+                calc_score_rs(row["_rs_vs_spy"], np.nan, row["Rank MktCap Industria"])
             )
-            sc_tot = round(sc_acel + sc_tim + sc_rs, 1)
 
-            scores_acel.append(sc_acel)
-            scores_timing.append(sc_tim)
-            scores_rs.append(sc_rs)
-            scores_total.append(sc_tot)
-
-        # Incorporación de las columnas de puntuación
         df_out["Score Aceleracion"] = scores_acel
         df_out["Score Timing"] = scores_timing
         df_out["Score Relative Strength"] = scores_rs
-        df_out["Score Total"] = scores_total
 
-        # Limpieza de columnas auxiliares de cálculo interno
+        df_out["_score_previo"] = (
+            df_out["Score Aceleracion"]
+            + df_out["Score Timing"]
+            + df_out["Score Relative Strength"]
+        )
+        df_out = df_out.sort_values(by="_score_previo", ascending=False).reset_index(drop=True)
+
+        top_n = min(TOP_EARNINGS_COUNT, len(df_out))
+        logger.info("Evaluando Earnings Q0 para el Top %d...", top_n)
+
+        for idx in range(top_n):
+            tkr = str(df_out.at[idx, "Ticker"]).strip()
+            e_res = evaluate_ticker_earnings_q0(tkr)
+            df_out.at[idx, "EPS YoY Q0 (%)"] = e_res["EPS YoY Q0 (%)"]
+            df_out.at[idx, "Est. EPS Q0"] = e_res["Est. EPS Q0"]
+            df_out.at[idx, "EPS Real Q0"] = e_res["EPS Real Q0"]
+            df_out.at[idx, "Sorpresa Q0 (%)"] = e_res["Sorpresa Q0 (%)"]
+            df_out.at[idx, "Score Earnings Exp"] = float(e_res["Score Earnings Exp"])
+            df_out.at[idx, "Score Earnings Acel"] = float(e_res["Score Earnings Acel"])
+
+        df_out["Score Total"] = (
+            df_out["Score Aceleracion"]
+            + df_out["Score Timing"]
+            + df_out["Score Relative Strength"]
+            + df_out["Score Earnings Exp"]
+            + df_out["Score Earnings Acel"]
+        ).round(1)
+
+        fecha_extraccion = datetime.now(ZoneInfo("America/New_York")).strftime("%d-%m-%y %H:%M")
+        df_out["Fecha Extraccion"] = fecha_extraccion
+
         temp_cols = [
             "_market_cap",
             "_ud_ratio",
@@ -641,24 +909,66 @@ def scan_market():
             "_dist_sma50",
             "_rs_vs_spy",
             "_ar",
+            "_score_previo",
         ]
-        df_out = df_out.drop(columns=temp_cols)
+        df_out = df_out.drop(columns=[c for c in temp_cols if c in df_out.columns])
 
-        # Ordenamiento final descendente por el Score Total
-        df_out = df_out.sort_values(by="Score Total", ascending=False)
+        ordered_cols = [
+            "Ticker",
+            "Nombre",
+            "Sector",
+            "Industria",
+            "ETF Referencia",
+            "Precio Actual",
+            "Vol Promedio 20d",
+            "RVOL (3d/20d)",
+            "Dry-Up (5d/50d)",
+            "Min Vol Ratio (10d/50d)",
+            "SMA 200",
+            "SMA 150",
+            "SMA 50",
+            "SMA 200 Slope",
+            "High 52W",
+            "Low 52W",
+            "Vs Low 52",
+            "Vs High 52",
+            "RS vs SPY",
+            "RS vs Sector",
+            "Rank MktCap Industria",
+            "OLS Acel 5w",
+            "OLS Acel 30w",
+            "Vol Prom 5d",
+            "Vol Prom 50d",
+            "Ratio Up/Down Vol 5w",
+            "Prox SMA 50",
+            "AR",
+            "EPS YoY Q0 (%)",
+            "Est. EPS Q0",
+            "EPS Real Q0",
+            "Sorpresa Q0 (%)",
+            "Score Aceleracion",
+            "Score Timing",
+            "Score Relative Strength",
+            "Score Earnings Exp",
+            "Score Earnings Acel",
+            "Score Total",
+            "Fecha Extraccion",
+        ]
 
-        # Exportación del CSV filtrado y puntuado
-        fecha_extraccion = datetime.now(ZoneInfo("America/New_York")).strftime("%d-%m-%y %H:%M")
-        df_out["Fecha Extraccion"] = fecha_extraccion
+        df_out = df_out[ordered_cols].sort_values(by="Score Total", ascending=False)
         df_out.to_csv(output_file, index=False, encoding="utf-8-sig")
-        
-    
-        print(
-            f"✅ Guardadas {len(df_out)} candidatas en {output_file} ({time.time() - t0:.1f}s)"
+
+        logger.info(
+            "Guardadas %d candidatas (Top %d con Earnings Q0) en %s (%.1fs)",
+            len(df_out),
+            top_n,
+            output_file,
+            time.time() - t0,
         )
     else:
-        print(
-            f"⚠️ Ninguna acción cumplió los filtros en esta corrida ({time.time() - t0:.1f}s)."
+        logger.warning(
+            "Ninguna acción cumplió los filtros en esta corrida (%.1fs).",
+            time.time() - t0,
         )
 
 
