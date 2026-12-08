@@ -28,6 +28,9 @@ jobs:
           pip install -r requirements.txt
 
       - name: Ejecutar Screener
+        env: 
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          MOVIMIENTOS_CSV_URL: ${{ secrets.MOVIMIENTOS_CSV_URL }}  
         run: python stock_tracker.py
 
       - name: Guardar y publicar CSV actualizado
