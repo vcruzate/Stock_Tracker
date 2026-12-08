@@ -1,3 +1,4 @@
+import io
 import logging
 import os
 import time
@@ -22,8 +23,11 @@ logger = logging.getLogger("stock_tracker")
 USE_TEST_UNIVERSE = False
 TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
 
-# --- TICKERS DE PORTAFOLIO CON INCLUSIÓN FORZADA (SALTA FILTROS) ---
-PORTFOLIO_ALWAYS_INCLUDE = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST", "ECHS"]
+# Variable de entorno obtenida desde los Secrets de GitHub Actions
+GOOGLE_SHEETS_MOVIMIENTOS_URL = os.getenv("MOVIMIENTOS_CSV_URL", "").strip()
+
+# --- TICKERS DE RESPALDO (SE USAN SI FALLA LA CONEXIÓN O NO HAY URL CONFIGURADA) ---
+PORTFOLIO_ALWAYS_INCLUDE_FALLBACK = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST", "ECHS"]
 
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 FINNHUB_PAUSE_SEC = 1.1
@@ -54,13 +58,85 @@ INDUSTRY_OR_SECTOR_ETF_MAP = {
 }
 
 # ==============================================================================
-# 2. FUNCIONES DE DESCARGA
+# 2. FUNCIONES DE DESCARGA Y PORTAFOLIO DINÁMICO
 # ==============================================================================
+def get_portfolio_active_tickers():
+    """
+    Descarga el CSV de la pestaña Movimientos desde Google Sheets (vía URL de Secret)
+    y calcula qué tickers tienen actualmente una cantidad neta mayor a 0 (Cantidad > 0).
+    Si no existe la URL o falla la conexión, aplica la lista manual de respaldo.
+    """
+    if not GOOGLE_SHEETS_MOVIMIENTOS_URL:
+        logger.info(
+            "URL de Google Sheets no configurada. Usando lista manual de respaldo: %s",
+            PORTFOLIO_ALWAYS_INCLUDE_FALLBACK,
+        )
+        return [t.strip().upper().replace(".", "-") for t in PORTFOLIO_ALWAYS_INCLUDE_FALLBACK]
+
+    try:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        resp = requests.get(GOOGLE_SHEETS_MOVIMIENTOS_URL, headers=headers, timeout=15)
+        resp.raise_for_status()
+
+        df_mov = pd.read_csv(io.StringIO(resp.text))
+        df_mov.columns = [str(c).strip().lower() for c in df_mov.columns]
+
+        col_mov = next((c for c in df_mov.columns if "movimiento" in c or "tipo" in c), None)
+        col_ticker = next((c for c in df_mov.columns if "ticker" in c), None)
+        col_titulos = next((c for c in df_mov.columns if "título" in c or "titulo" in c or "cantidad" in c), None)
+
+        if not col_mov or not col_ticker or not col_titulos:
+            logger.warning(
+                "No se encontraron las columnas necesarias en el CSV de Movimientos. Aplicando lista manual de respaldo."
+            )
+            return [t.strip().upper().replace(".", "-") for t in PORTFOLIO_ALWAYS_INCLUDE_FALLBACK]
+
+        active_tickers = set()
+        for ticker, grp in df_mov.groupby(col_ticker):
+            ticker_str = str(ticker).strip().upper().replace(".", "-")
+            if not ticker_str or ticker_str == "NAN":
+                continue
+
+            net_qty = 0.0
+            for _, row in grp.iterrows():
+                tipo = str(row[col_mov]).strip().lower()
+                try:
+                    qty = abs(float(row[col_titulos]))
+                except (ValueError, TypeError):
+                    continue
+
+                if "compra" in tipo:
+                    net_qty += qty
+                elif "venta" in tipo:
+                    net_qty -= qty
+                    if net_qty <= 1e-5:
+                        net_qty = 0.0
+
+            if net_qty > 1e-5:
+                active_tickers.add(ticker_str)
+
+        active_list = sorted(active_tickers)
+        if active_list:
+            logger.info("Portafolio activo detectado dinámicamente (%d tickers): %s", len(active_list), active_list)
+            return active_list
+        else:
+            logger.info("No se encontraron posiciones activas (>0) en Google Sheets. Usando lista manual de respaldo.")
+            return [t.strip().upper().replace(".", "-") for t in PORTFOLIO_ALWAYS_INCLUDE_FALLBACK]
+
+    except Exception as e:
+        logger.error(
+            "Error al obtener portafolio desde Google Sheets: %s. Aplicando lista manual de respaldo.",
+            e,
+        )
+        return [t.strip().upper().replace(".", "-") for t in PORTFOLIO_ALWAYS_INCLUDE_FALLBACK]
+
 def get_tickers():
+    portfolio_tickers = get_portfolio_active_tickers()
+
     if USE_TEST_UNIVERSE:
-        clean_test = sorted({t.strip().upper().replace(".", "-") for t in TEST_TICKERS + PORTFOLIO_ALWAYS_INCLUDE if t and t.strip()})
+        clean_test = sorted({t.strip().upper().replace(".", "-") for t in TEST_TICKERS + portfolio_tickers if t and t.strip()})
         logger.info("Modo PRUEBA activo: usando %d tickers (%s)", len(clean_test), clean_test)
-        return clean_test
+        return clean_test, set(portfolio_tickers)
 
     try:
         url = "https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/all/all_tickers.txt"
@@ -69,16 +145,17 @@ def get_tickers():
         resp.raise_for_status()
         raw_tickers = [t.strip().upper().replace(".", "-") for t in resp.text.splitlines()]
         clean_tickers = set({t for t in raw_tickers if t and t.replace("-", "").isalpha() and len(t) <= 6})
-        
-        # Asegurar inclusión de tickers del portafolio
-        clean_tickers.update([t.strip().upper().replace(".", "-") for t in PORTFOLIO_ALWAYS_INCLUDE])
-        
+
+        # Asegurar inclusión de los tickers del portafolio activo (o fallback)
+        clean_tickers.update(portfolio_tickers)
+
         sorted_tickers = sorted(clean_tickers)
-        logger.info("Tickers cargados (incluye portafolio): %d", len(sorted_tickers))
-        return sorted_tickers
+        logger.info("Tickers cargados (incluye portafolio activo): %d", len(sorted_tickers))
+        return sorted_tickers, set(portfolio_tickers)
     except Exception as e:
-        logger.error("Error descargando lista de tickers: %s", e)
-        return sorted([t.strip().upper().replace(".", "-") for t in PORTFOLIO_ALWAYS_INCLUDE])
+        logger.error("Error descargando lista general de tickers: %s", e)
+        fallback_set = set(portfolio_tickers)
+        return sorted(fallback_set), fallback_set
 
 def download_single_batch(batch, retries=2, retry_wait=12):
     for attempt in range(retries + 1):
@@ -349,7 +426,7 @@ def evaluate_ticker_earnings_multi_q(ticker):
 def scan_market():
     t0 = time.time()
     logger.info("Iniciando escáner...")
-    tickers = get_tickers()
+    tickers, portfolio_set = get_tickers()
     if not tickers:
         return
 
@@ -375,7 +452,7 @@ def scan_market():
         if ticker == "SPY" or ticker in INDUSTRY_OR_SECTOR_ETF_MAP.values() or ticker not in available:
             continue
 
-        is_portfolio = ticker in PORTFOLIO_ALWAYS_INCLUDE
+        is_portfolio = ticker in portfolio_set
 
         try:
             df_s = data[ticker].dropna(subset=["Close", "Volume"])
