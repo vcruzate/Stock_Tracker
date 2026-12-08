@@ -19,11 +19,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger("stock_tracker")
 
-USE_TEST_UNIVERSE = True
+USE_TEST_UNIVERSE = False
 TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
 
 # --- TICKERS DE PORTAFOLIO CON INCLUSIÓN FORZADA (SALTA FILTROS) ---
-PORTFOLIO_ALWAYS_INCLUDE = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST"]
+PORTFOLIO_ALWAYS_INCLUDE = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST", "ECHS"]
 
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 FINNHUB_PAUSE_SEC = 1.1
