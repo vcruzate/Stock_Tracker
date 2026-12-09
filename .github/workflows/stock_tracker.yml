@@ -3,7 +3,7 @@ name: Screener Minervini Diario
 on:
   schedule:
     # Se ejecuta de Lunes a Viernes a las 16:15 NY/ 18:15 hora Chile (21:15 UTC)
-    - cron: '15 21 * * 1-5'
+    - cron: '17 21 * * 1-5'
   workflow_dispatch: # Permite ejecutarlo manualmente desde un botón cuando quieras
 
 permissions: 
