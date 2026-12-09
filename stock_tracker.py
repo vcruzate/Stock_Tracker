@@ -20,8 +20,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("stock_tracker")
 
-USE_TEST_UNIVERSE = False
-TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
+USE_TEST_UNIVERSE = True
+TEST_TICKERS = ["OKTA", "CODI", "ONC", "PUBM", "ROIV", "ANET", "FTNT", "TK", "CRWD", "BB", "MGNI", "MSGE", "FRO", "ATEX", "ECO", "DHT"]
 
 # Variable de entorno obtenida desde los Secrets de GitHub Actions
 GOOGLE_SHEETS_MOVIMIENTOS_URL = os.getenv("MOVIMIENTOS_CSV_URL", "").strip()
