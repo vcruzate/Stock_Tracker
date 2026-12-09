@@ -438,6 +438,7 @@ def scan_market():
     if "SPY" not in available:
         return
 
+    logger.info("Última vela diaria descargada en SPY: %s", data["SPY"]["Close"].dropna().index[-1].strftime("%Y-%m-%d"))
     spy_ret_52w = calc_period_return(data["SPY"]["Close"], lookback=252)
     spy_ret_80 = calc_period_return(data["SPY"]["Close"], lookback=80)
     
@@ -455,7 +456,8 @@ def scan_market():
         is_portfolio = ticker in portfolio_set
 
         try:
-            df_s = data[ticker].dropna(subset=["Close", "Volume"])
+            df_s = data[ticker].dropna(subset=["Close"]).copy()
+            df_s["Volume"] = df_s["Volume"].fillna(0)
             close = df_s["Close"]
             volume = df_s["Volume"]
 
