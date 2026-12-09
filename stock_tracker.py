@@ -27,7 +27,7 @@ TEST_TICKERS = ["VTRS", "OGN", "OKTA", "RXO", "SG", "WAB"]
 GOOGLE_SHEETS_MOVIMIENTOS_URL = os.getenv("MOVIMIENTOS_CSV_URL", "").strip()
 
 # --- TICKERS DE RESPALDO (SE USAN SI FALLA LA CONEXIÓN O NO HAY URL CONFIGURADA) ---
-PORTFOLIO_ALWAYS_INCLUDE_FALLBACK = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST", "ECHS"]
+PORTFOLIO_ALWAYS_INCLUDE_FALLBACK = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST", "ECH"]
 
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 FINNHUB_PAUSE_SEC = 1.1
@@ -160,7 +160,7 @@ def get_tickers():
 def download_single_batch(batch, retries=2, retry_wait=12):
     for attempt in range(retries + 1):
         try:
-            df = yf.download(batch, period="2y", group_by="ticker", threads=False, progress=False)
+            df = yf.download(batch, period="2y", group_by="ticker", auto_adjust=True, prepost=False,threads=False, progress=False)
             if df is not None and not df.empty:
                 return df
         except Exception as e:
