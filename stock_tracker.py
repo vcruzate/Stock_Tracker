@@ -27,7 +27,7 @@ TEST_TICKERS = ["OKTA", "CODI", "ONC", "PUBM", "ROIV", "ANET", "FTNT", "TK", "CR
 GOOGLE_SHEETS_MOVIMIENTOS_URL = os.getenv("MOVIMIENTOS_CSV_URL", "").strip()
 
 # --- TICKERS DE RESPALDO (SE USAN SI FALLA LA CONEXIÓN O NO HAY URL CONFIGURADA) ---
-PORTFOLIO_ALWAYS_INCLUDE_FALLBACK = ["CDNA", "QNST", "ARHS", "FLYW", "ANDG", "LFST", "ECH"]
+PORTFOLIO_ALWAYS_INCLUDE_FALLBACK = ["AAPL"]
 
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "").strip()
 FINNHUB_PAUSE_SEC = 1.1
@@ -240,16 +240,93 @@ def up_down_volume_ratio(df_ohlcv, n_bars=25):
         return np.nan
     return round(up_vol / down_vol, 4)
 
-def get_asset_meta(ticker):
+META_CACHE_FILE = "meta_cache.csv"
+
+
+def load_meta_cache():
+    """Carga la caché local de metadatos (Nombre, Sector, Industria, MarketCap)."""
+    if not os.path.exists(META_CACHE_FILE):
+        return {}
     try:
-        info = yf.Ticker(ticker).info
-        name = info.get("shortName") or info.get("longName") or ticker
+        df = pd.read_csv(META_CACHE_FILE)
+        cache = {}
+        for _, row in df.iterrows():
+            t = str(row.get("Ticker", "")).strip().upper()
+            if not t:
+                continue
+            sector = str(row.get("Sector", "Unknown")).strip()
+            industry = str(row.get("Industria", "Unknown")).strip()
+            mc = pd.to_numeric(row.get("MarketCap"), errors="coerce")
+            cache[t] = {
+                "Nombre": str(row.get("Nombre", t)).strip() or t,
+                "Sector": sector if sector and sector.lower() != "nan" else "Unknown",
+                "Industria": industry if industry and industry.lower() != "nan" else "Unknown",
+                "MarketCap": float(mc) if pd.notna(mc) else np.nan,
+            }
+        logger.info("Caché de metadatos cargada: %d tickers desde %s", len(cache), META_CACHE_FILE)
+        return cache
+    except Exception as e:
+        logger.warning("No se pudo leer %s (%s). Se iniciará caché vacía.", META_CACHE_FILE, e)
+        return {}
+
+
+def save_meta_cache(cache):
+    """Guarda la caché actualizada en CSV."""
+    if not cache:
+        return
+    rows = [
+        {
+            "Ticker": t,
+            "Nombre": d["Nombre"],
+            "Sector": d["Sector"],
+            "Industria": d["Industria"],
+            "MarketCap": d["MarketCap"] if pd.notna(d["MarketCap"]) else "",
+        }
+        for t, d in sorted(cache.items())
+    ]
+    pd.DataFrame(rows).to_csv(META_CACHE_FILE, index=False, encoding="utf-8-sig")
+    logger.info("Caché de metadatos guardada: %d tickers en %s", len(rows), META_CACHE_FILE)
+
+
+def get_asset_meta(ticker, meta_cache):
+    """
+    1. Si el ticker ya está en caché con Sector e Industria válidos, lo devuelve directo.
+    2. Si es nuevo o tenía 'Unknown', consulta yfinance .info y registra el error si falla.
+    """
+    t = str(ticker).strip().upper()
+    cached = meta_cache.get(t)
+
+    if cached and cached["Sector"] != "Unknown" and cached["Industria"] != "Unknown":
+        return (
+            cached["Nombre"],
+            cached["Sector"],
+            cached["Industria"],
+            cached["MarketCap"],
+            False,
+        )
+
+    try:
+        info = yf.Ticker(t).info
+        name = info.get("shortName") or info.get("longName") or t
         sector = info.get("sector") or "Unknown"
         industry = info.get("industry") or "Unknown"
         market_cap = info.get("marketCap")
-        return name, sector, industry, float(market_cap) if market_cap is not None else np.nan
-    except Exception:
-        return ticker, "Unknown", "Unknown", np.nan
+        market_cap = float(market_cap) if market_cap is not None else np.nan
+
+        if sector != "Unknown" or industry != "Unknown" or pd.notna(market_cap):
+            meta_cache[t] = {
+                "Nombre": name,
+                "Sector": sector,
+                "Industria": industry,
+                "MarketCap": market_cap,
+            }
+        else:
+            logger.warning("Metadatos vacíos ('Unknown') en .info para %s", t)
+
+        return name, sector, industry, market_cap, True
+    except Exception as e:
+        logger.warning("Fallo .info para %s: %s", t, e)
+        return t, "Unknown", "Unknown", np.nan, True
 
 # ==============================================================================
 # 4. MODELO DE SCORING TÉCNICO
@@ -521,6 +598,9 @@ def scan_market():
 
     logger.info("Candidatas procesadas (incluye portafolio): %d", len(candidates_pre))
 
+    meta_cache = load_meta_cache()
+    nuevas_consultas = 0
+
     rows = []
     for item in candidates_pre:
         (ticker, df_s, close, volume, price, avg_vol_20d, rvol_3d_20d, sma200, sma150, sma50, sma200_slope, high_52w, low_52w, vs_low52, vs_high52, rs_vs_spy_52w, m0, m1, m2, m3, ols_30w, ar_val) = item
@@ -531,7 +611,10 @@ def scan_market():
         min_vol_10d_vs_50d = (float(volume.tail(10).min()) / avg_vol_50d) if avg_vol_50d > 0 else np.nan
 
         stock_ret_80 = calc_period_return(close, lookback=80)
-        name, sector, industry, market_cap = get_asset_meta(ticker)
+        name, sector, industry, market_cap, fetched_online = get_asset_meta(ticker, meta_cache)
+        if fetched_online:
+            nuevas_consultas += 1
+            time.sleep(0.4)
         ref_etf = INDUSTRY_OR_SECTOR_ETF_MAP.get(industry, INDUSTRY_OR_SECTOR_ETF_MAP.get(sector, "SPY"))
         ref_ret = etf_ret_80.get(ref_etf, spy_ret_80)
         rs_vs_sector = (stock_ret_80 - ref_ret) if (stock_ret_80 is not None and ref_ret is not None) else rs_vs_spy_52w
@@ -554,7 +637,9 @@ def scan_market():
             "_market_cap": market_cap, "_ud_ratio": up_down_5w, "_rvol_3d_20d": rvol_3d_20d, "_dist_sma50": prox_sma50,
             "_rs_vs_spy": rs_vs_spy_52w, "_ar": ar_val, "_m0": m0, "_m1": m1, "_m2": m2, "_m3": m3
         })
-
+    logger.info("Consultas .info realizadas en esta corrida: %d", nuevas_consultas)
+    save_meta_cache(meta_cache)
+    
     df_out = pd.DataFrame(rows)
     output_file = "oportunidades_minervini_filtradas.csv"
 
