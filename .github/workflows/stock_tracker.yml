@@ -35,7 +35,8 @@ jobs:
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          git add oportunidades_minervini_filtradas.csv meta_cache.csv || true
+          git add oportunidades_minervini_filtradas.csv
+          if [ -f meta_cache.csv ]; then git add meta_cache.csv; fi
           git commit -m "Auto-update: $(date -u +'%Y-%m-%d %H:%M UTC')" || exit 0
           git pull --rebase -X theirs origin main
           git push
