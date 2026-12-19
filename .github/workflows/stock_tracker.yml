@@ -39,3 +39,8 @@ jobs:
           git commit -m "Auto-update: $(date -u +'%Y-%m-%d %H:%M UTC')" || exit 0
           git pull --rebase -X theirs origin main
           git push
+      
+      - name: Disparar Google Apps Script
+        if: success()
+        run: |
+          curl -sS -L -X POST "${{ secrets.SHEETS_WEBHOOK_URL }}" -d "trigger=github"
