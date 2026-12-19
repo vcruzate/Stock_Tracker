@@ -43,4 +43,4 @@ jobs:
       - name: Disparar Google Apps Script
         if: success()
         run: |
-          curl -sS -L -X POST "${{ secrets.SHEETS_WEBHOOK_URL }}" -d "trigger=github"
+          curl -f -sS -L -X POST "${{ secrets.SHEETS_WEBHOOK_URL }}" -d "trigger=github"
