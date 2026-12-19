@@ -601,7 +601,7 @@ def scan_market():
             df_out["Score Earnings Exp"] + df_out["Score Earnings Acel"]
         ).round(1)
 
-        df_out["Fecha Extraccion"] = datetime.now(ZoneInfo("America/New_York")).strftime("%d-%m-%y %H:%M")
+        df_out["Fecha Extraccion"] = datetime.now(ZoneInfo("America/Santiago")).strftime("%d-%m-%y %H:%M")
 
         temp_cols = ["_market_cap", "_ud_ratio", "_rvol_3d_20d", "_dist_sma50", "_rs_vs_spy", "_ar", "_m0", "_m1", "_m2", "_m3"]
         df_out = df_out.drop(columns=[c for c in temp_cols if c in df_out.columns])
