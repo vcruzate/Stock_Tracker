@@ -34,6 +34,7 @@ BAH,Booz Allen Hamilton Holding Cor,Industrials,Consulting Services,12728435712.
 BATRK,"Atlanta Braves Holdings, Inc. -",Communication Services,Entertainment,3717078272.0
 BB,BlackBerry Limited,Technology,Software - Infrastructure,7428760064.0
 BBIO,"BridgeBio Pharma, Inc.",Healthcare,Biotechnology,17931413504.0
+BEKE,KE Holdings Inc,Real Estate,Real Estate Services,20693606400.0
 BIIB,Biogen Inc.,Healthcare,Drug Manufacturers - General,44159811584.0
 BIP,Brookfield Infrastructure Partn,Utilities,Utilities - Diversified,53396672512.0
 BJRI,"BJ's Restaurants, Inc.",Consumer Cyclical,Restaurants,1425242880.0
@@ -140,6 +141,7 @@ MGNI,"Magnite, Inc.",Communication Services,Advertising Agencies,4720235520.0
 MICC,The Magnum Ice Cream Company N.,Consumer Defensive,Packaged Foods,12028574720.0
 MITK,"Mitek Systems, Inc.",Technology,Software - Application,825763584.0
 MMM,3M Company,Industrials,Conglomerates,95817162752.0
+MO,"Altria Group, Inc.",Consumer Defensive,Tobacco,127801860096.0
 MOH,Molina Healthcare Inc,Healthcare,Healthcare Plans,11379078144.0
 MRNA,"Moderna, Inc.",Healthcare,Biotechnology,97416536064.0
 MRSH,Marsh,Financial Services,Insurance Brokers,98664472576.0
@@ -177,6 +179,7 @@ PGNY,"Progyny, Inc.",Healthcare,Healthcare Plans,2735261952.0
 PI,"Impinj, Inc.",Technology,Semiconductors,6626477568.0
 PLTR,Palantir Technologies Inc.,Technology,Software - Infrastructure,492163956736.0
 PRCH,"Porch Group, Inc.",Financial Services,Insurance - Property & Casualty,2729102080.0
+PRGO,Perrigo Company plc,Healthcare,Drug Manufacturers - Specialty & Generic,2297170944.0
 PRVA,"Privia Health Group, Inc.",Healthcare,Health Information Services,3405024768.0
 PTC,PTC Inc.,Technology,Software - Application,21358131200.0
 PTGX,"Protagonist Therapeutics, Inc.",Healthcare,Biotechnology,9635173376.0
@@ -202,6 +205,7 @@ S,"SentinelOne, Inc.",Technology,Software - Infrastructure,11798633472.0
 SAIC,Science Applications Internatio,Technology,Information Technology Services,6397605888.0
 SAIL,"SailPoint, Inc.",Technology,Software - Infrastructure,15758059520.0
 SBGI,"Sinclair, Inc.",Communication Services,Broadcasting,1258780544.0
+SBRA,"Sabra Health Care REIT, Inc.",Real Estate,REIT - Healthcare Facilities,5867936768.0
 SENS,"Senseonics Holdings, Inc.",Healthcare,Medical Devices,650244608.0
 SEPN,"Septerna, Inc.",Healthcare,Biotechnology,2548638208.0
 SG,"Sweetgreen, Inc.",Consumer Cyclical,Restaurants,1471070336.0
@@ -212,11 +216,13 @@ SLAB,"Silicon Laboratories, Inc.",Technology,Semiconductors,7539499008.0
 SLDE,"Slide Insurance Holdings, Inc.",Financial Services,Insurance - Property & Casualty,3127021568.0
 SLN,Silence Therapeutics Plc - Amer,Healthcare,Biotechnology,1255448448.0
 SN,"SharkNinja, Inc.",Consumer Cyclical,"Furnishings, Fixtures & Appliances",35653431296.0
+SOLV,Solventum Corporation,Healthcare,Medical Instruments & Supplies,15087073280.0
 SONO,"Sonos, Inc.",Technology,Consumer Electronics,2456333568.0
 SWBI,"Smith & Wesson Brands, Inc.",Industrials,Aerospace & Defense,944264640.0
 SXT,Sensient Technologies Corporati,Basic Materials,Specialty Chemicals,5324898816.0
 SYRE,"Spyre Therapeutics, Inc.",Healthcare,Biotechnology,10099022848.0
 TAC,TransAlta Corporation,Utilities,Utilities - Independent Power Producers,4785618944.0
+TBI,"TrueBlue, Inc.",Industrials,Staffing & Employment Services,364288288.0
 TEM,"Tempus AI, Inc.",Healthcare,Health Information Services,14241224704.0
 TENB,"Tenable Holdings, Inc.",Technology,Software - Infrastructure,5975746048.0
 TFX,Teleflex Incorporated,Healthcare,Medical Instruments & Supplies,6558386176.0
@@ -230,6 +236,7 @@ TPC,Tutor Perini Corporation,Industrials,Engineering & Construction,5235163136.0
 TRGP,"Targa Resources, Inc.",Energy,Oil & Gas Midstream,65553195008.0
 TRMD,TORM plc,Energy,Oil & Gas Midstream,3809495296.0
 U,Unity Software Inc.,Technology,Software - Application,22164805632.0
+UNFI,"United Natural Foods, Inc.",Consumer Defensive,Food Distribution,3292156160.0
 UPBD,"Upbound Group, Inc.",Technology,Software - Application,1818451200.0
 URI,"United Rentals, Inc.",Industrials,Rental & Leasing Services,68337336320.0
 USFD,US Foods Holding Corp.,Consumer Defensive,Food Distribution,23669766144.0
@@ -238,6 +245,7 @@ VAC,Marriott Vacations Worldwide Co,Consumer Cyclical,Resorts & Casinos,42590021
 VCEL,Vericel Corporation,Healthcare,Biotechnology,3216916736.0
 VOR,Vor Biopharma Inc.,Healthcare,Biotechnology,1415151616.0
 VRDN,"Viridian Therapeutics, Inc.",Healthcare,Biotechnology,4528711168.0
+VRNS,"Varonis Systems, Inc.",Technology,Software - Infrastructure,5734950912.0
 VRSN,"VeriSign, Inc.",Technology,Software - Infrastructure,29661100032.0
 VSTS,Vestis Corporation,Industrials,Rental & Leasing Services,2223059712.0
 WAT,Waters Corporation,Healthcare,Diagnostics & Research,47500464128.0
@@ -246,6 +254,7 @@ WMG,Warner Music Group Corp.,Communication Services,Entertainment,17079756800.0
 WOR,"Worthington Enterprises, Inc.",Industrials,Metal Fabrication,3293997056.0
 WTRG,"Essential Utilities, Inc.",Utilities,Utilities - Regulated Water,13322213376.0
 XERS,"Xeris Biopharma Holdings, Inc.",Healthcare,Drug Manufacturers - Specialty & Generic,3763620608.0
+XMTR,"Xometry, Inc.",Industrials,Industrial Distribution,6951708672.0
 XNCR,"Xencor, Inc.",Healthcare,Biotechnology,2904036096.0
 ZBH,"Zimmer Biomet Holdings, Inc.",Healthcare,Medical Devices,19625627648.0
 ZETA,Zeta Global Holdings Corp.,Technology,Software - Infrastructure,9942462464.0
